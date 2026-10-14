@@ -1,84 +1,143 @@
 # Raw Attribute Editor & UAC Bitmask Guide
 
-The **Raw Attribute Editor** provides low-level visibility and modification capabilities for any object in the directory partition, giving you complete access beyond standard graphical property sheets.
+The **Raw Attribute Editor** provides low-level visibility and granular modification capabilities for any object in the Active Directory database. Beyond standard graphical properties dialogs, it provides direct access to every schema-defined attribute, operational attribute, and constructed metadata value.
+
+---
+
+## 🏷️ Attribute Editor Architecture
 
 ```mermaid
-graph TD
-    DN["Enter Target Object DN or sAMAccountName"] --> Load["Click 'Load Attributes'"]
-    Load --> Grid["DataGrid Displays All Attributes<br/>Name, Value, Type, Count, Operational"]
-    Grid --> Select{"Select Attribute"}
-    Select -- String / Date / Int --> Mode1["Mode 1: String Editor<br/>Text area &amp; Clear button"]
-    Select -- Multi-Valued --> Mode2["Mode 2: Multi-Valued Editor<br/>List items, Add &amp; Remove"]
-    Select -- userAccountControl --> Mode3["Mode 3: UAC Bitmask Decoder<br/>Checkboxes for all 18 flags<br/>Live Hex/Dec computation"]
+flowchart TD
+    Target["Enter Target Object DN or sAMAccountName<br/>(or Right-Click -> 'Use With...' -> Attribute Editor)"] --> Load["Click 'Load Attributes'<br/>(Get-ADObjectRawAttributes)"]
+    Load --> Grid["Attribute DataGrid (GridRawAttributes)<br/>Name, Value, Syntax Type, Count, Operational Tag"]
+    Grid --> Select{"Select Attribute to Edit"}
+
+    Select -->|"String, Int, Date"| Mode1["Mode 1: Single-Valued Scalar Editor"]
+    Select -->|"Multi-Valued Arrays"| Mode2["Mode 2: Multi-Valued Array Manager"]
+    Select -->|"userAccountControl"| Mode3["Mode 3: UAC Bitmask Decoder"]
+    Select -->|"thumbnailPhoto, jpegPhoto"| Mode4["Mode 4: Photo / Avatar JPEG/PNG Editor"]
+    Select -->|"userCertificate, cACert"| Mode5["Mode 5: X.509 Certificate Viewer (CryptoUI)"]
+    Select -->|"OctetString, objectGUID"| Mode6["Mode 6: Hex / Binary &amp; ASN.1 BER Decoder"]
+    Select -->|"postalAddress"| Mode7["Mode 7: RFC 4517 Postal Address Editor"]
+    Select -->|"userPassword"| Mode8["Mode 8: Password Hash &amp; Bind Verifier"]
 ```
 
 ---
 
-## 1. Navigating the Attribute Grid
+## 🎛️ The 8 Specialized Attribute Editing Modes
 
-When an object is loaded, the grid displays:
-- **Attribute Name**: Active Directory LDAP display name (e.g. `sAMAccountName`, `userAccountControl`, `pwdLastSet`).
-- **Value (Decoded)**: High-level human-readable representation:
-  - Dates and timestamps (`LargeInteger` / FileTime) are automatically converted to local and UTC time strings.
-  - SIDs (`objectSid`) are converted to standard `S-1-5-...` strings.
-  - GUIDs (`objectGUID`) are converted to registry-format UUIDs.
-  - UAC values are decoded with their friendly name.
-- **Type**: Declared syntax (e.g. `Unicode String`, `Integer`, `LargeInteger`, `MultiValued Array`).
-- **Count**: Number of discrete values contained within the attribute.
-- **Operational**: Indicates whether the attribute is computed on demand by the domain controller.
+Double-clicking any attribute row in `GridRawAttributes` launches the intelligent **Attribute Edit Dialog** (`AttributeEditDialog.xaml`), which dynamically routes the attribute to one of eight specialized editors based on its LDAP syntax and attribute definition:
 
----
+### Mode 1: Single-Valued Scalar Editor
+* **Target Syntaxes**: Unicode String, Integer, LargeInteger, Boolean, DN strings.
+* **Controls**: Multi-line expandable text area (`TxtStringValue`) with word wrap and Consolas typography.
+* **Actions**:
+  * **🗑️ Clear Value (`BtnClearValue`)**: Completely clears the attribute from the directory object upon saving.
+  * **Set to 'Never' (0) (`BtnSetNever`)**: Sets integer timestamps (e.g. `accountExpires`) to 0 (`Never`).
 
-## 2. Multi-Mode Attribute Editing
-
-Double-clicking any row opens the **Attribute Edit Dialog**:
-
-### Mode 1: Single-Valued Editor
-- Standard input box for scalar values.
-- Press **Clear Value** to remove the attribute completely on save.
-
-### Mode 2: Multi-Valued Array Editor
-Used for attributes like `proxyAddresses`, `otherHomePhone`, `description`, and `memberOf`.
-- **Add Value**: Type the new value in the text box and click **➕ Add**.
-- **Remove Value**: Select an item in the list and click **➖ Remove Selected**.
-- Existing entries remain completely intact.
+### Mode 2: Multi-Valued Array Manager
+* **Target Attributes**: `proxyAddresses`, `memberOf`, `otherHomePhone`, `servicePrincipalName`, `url`, `description`.
+* **Controls**: Distinct item listbox (`ListMultiValues`) displaying current entries without concatenation artifacts.
+* **Actions**:
+  * **➕ Add (`BtnAddMultiValue`)**: Appends a new discrete value to the array.
+  * **➖ Remove Selected (`BtnRemoveMultiValue`)**: Deletes the selected entry while leaving all other values intact.
+  * Preserves array ordering and eliminates accidental overwrites of existing values.
 
 ### Mode 3: UserAccountControl (UAC) Bitmask Decoder
-The `userAccountControl` attribute stores account configuration as an integer bitmask.
+* **Target Attribute**: `userAccountControl`.
+* **Controls**: Interactive checkbox list (`ItemsUacFlags`) representing all 18 standard Microsoft UAC bit flags.
+* **Live Dynamic Computation**: Real-time recalculation of decimal, hexadecimal, and friendly bitwise sums (`TxtUacComputed`).
+* **One-Click Presets**:
+  * **Normal User (512 / `0x0200`)**: Resets flags to a standard active domain user.
+  * **Disabled User (514 / `0x0202`)**: Sets `NORMAL_ACCOUNT` and `ACCOUNTDISABLE`.
+  * **Toggle DONT_EXPIRE_PASSWORD**: Adds or removes `65536` (`0x10000`) safely.
 
-```
-Computed Value: 512 (0x0200: NORMAL_ACCOUNT)
-[ ] ACCOUNTDISABLE (0x0002)
-[ ] LOCKOUT (0x0010)
-[ ] PASSWD_NOTREQD (0x0020)
-[X] NORMAL_ACCOUNT (0x0200)
-[ ] DONT_EXPIRE_PASSWORD (0x10000)
-```
+### Mode 4: Photo / Avatar JPEG/PNG Import/Export
+* **Target Attributes**: `thumbnailPhoto`, `jpegPhoto`.
+* **Controls**:
+  * Raw byte stream parser rendering an embedded image preview (`ImgPhotoPreview`).
+  * Telemetry pane (`TxtPhotoDimensions`, `TxtPhotoSize`, `TxtPhotoFormat`) displaying pixel width/height and file size.
+  * Warning guideline reminding operators of the Active Directory recommended $96 \times 96$ px (max 100 KB) threshold.
+* **Actions**:
+  * **📁 Load Image File (`BtnLoadPhoto`)**: Ingests local JPEG or PNG files, converting them into raw binary byte arrays.
+  * **💾 Export Image (`BtnExportPhoto`)**: Exports the stored directory photo to disk.
+  * **🗑️ Remove Photo (`BtnRemovePhoto`)**: Clears the avatar byte stream from the directory.
 
-#### Presets
-- **Preset: Normal User (512)**: Clears all other flags and sets `NORMAL_ACCOUNT`.
-- **Preset: Disabled User (514)**: Sets `NORMAL_ACCOUNT` and `ACCOUNTDISABLE`.
-- **Toggle DONT_EXPIRE_PASSWORD**: Adds or removes `65536` from the bitmask.
+### Mode 5: X.509 Digital Certificate Viewer (CryptoUI Integration)
+* **Target Attributes**: `userCertificate`, `cACertificate`.
+* **Controls**:
+  * Decodes DER-encoded ASN.1 byte streams into `[System.Security.Cryptography.X509Certificates.X509Certificate2]` objects.
+  * Displays parsed certificate metadata: Subject, Issuer CA, Validity Period, Serial Number, SHA-1 Thumbprint, and Public Key Algorithm (`TxtCertAlgorithm`).
+* **Actions**:
+  * **📜 View in Windows Certificate Sheet (`BtnViewWindowsCert`)**: Invokes native Windows CryptoUI dialogs (`X509Certificate2UI.DisplayCertificate`) for complete certificate chain traversal and trust verification.
+  * **💾 Export .CER File (`BtnExportCert`)**: Saves binary DER X.509 certificates to disk.
+  * **📁 Import .CER File (`BtnImportCert`)**: Ingests new public certificates from disk.
+  * **🗑️ Remove Certificate (`BtnClearCert`)**: Clears the certificate attribute.
 
-#### Complete UAC Flags Reference Table
-| Hex Value | Decimal | Flag Identifier | Security Description |
+### Mode 6: Hex / Binary Editor & ASN.1 / BER Decoder
+* **Target Syntaxes**: Octet String, SID (`objectSid`), GUID (`objectGUID`), Security Descriptors (`nTSecurityDescriptor`).
+* **Controls**:
+  * Traditional byte-level hexadecimal editor (`TxtHexView`) formatted in 16-byte rows with offset counters and ASCII character interpretation.
+  * Byte count metric (`TxtHexByteCount`).
+* **Actions**:
+  * **📋 Copy Hex String (`BtnCopyHex`)**: Copies formatted hex string to the clipboard.
+  * **💾 Export / 📁 Import Binary File (`BtnExportBinary`, `BtnImportBinary`)**: Dumps or imports raw uncorrupted byte streams.
+  * **ASN.1 Data Structure Viewer (`Asn1ViewerDialog.xaml`)**: Launches the standalone ASN.1/BER inspector providing a collapsible tree view of tags, lengths, and values (TLV) synchronized with a dual-pane hex dump.
+
+### Mode 7: RFC 4517 Postal Address Editor
+* **Target Attributes**: `postalAddress`, `registeredAddress`, `homePostalAddress`.
+* **RFC Syntax Specification**: In RFC 4517, postal addresses represent physical multi-line addresses encoded as a single string separated by dollar signs (`$`), e.g.:
+  `123 Main Street$Suite 400$Austin$TX 78701$USA`
+* **Controls**:
+  * **Freeform Multi-Line Text Area (`TxtPostalAddressLines`)**: Automatically expands dollar sign delimiters into natural newlines for editing and re-encodes back to RFC 4517 upon saving.
+  * **Structured Helper Builder**: Dedicated input boxes for Street Address, City/Locality, State/Province, Postal/ZIP Code, and Country.
+  * **Populate Address Lines (`BtnApplyPostalStructured`)**: Automatically formats structured fields into the standard address string with real-time directory preview (`TxtPostalRfcPreview`).
+
+### Mode 8: Password Hash / Bind Verifier
+* **Target Attributes**: `userPassword` (RFC 2307 OpenLDAP / Active Directory LDS password hashes).
+* **Supported Schemes**: `{SSHA}` (Salted SHA-1), `{SHA256}`, `{SHA512}`, `{SHA}`, `{MD5}`, `{CLEARTEXT}`.
+* **Controls & Actions**:
+  * **⚡ Generate Hash (`BtnCalculateHash`)**: Takes a plain-text password, generates cryptographic salt, and produces standard `{SCHEME}base64` hashes.
+  * **🔑 Verify Match (`BtnVerifyPlaintextHash`)**: Tests whether a supplied candidate password matches the existing directory hash by extracting the embedded salt and performing constant-time verification.
+  * **⚡ Test LDAP Bind (`BtnTestLdapBindPassword`)**: Performs a live, out-of-band LDAP simple bind (`System.DirectoryServices.Protocols.LdapConnection`) against the object's Distinguished Name to verify credentials without modifying the directory.
+
+---
+
+## 🛡️ Microsoft UserAccountControl (UAC) Flag Matrix
+
+The `userAccountControl` attribute stores account configuration as an integer bitmask. Below is the complete reference table for all 18 standard flags:
+
+| Hex Value | Decimal | Flag Identifier | Security Description & Threat Implications |
 | :--- | :--- | :--- | :--- |
-| `0x0001` | 1 | `SCRIPT` | The logon script is executed. |
-| `0x0002` | 2 | `ACCOUNTDISABLE` | The user account is disabled. |
-| `0x0008` | 8 | `HOMEDIR_REQUIRED` | The home folder is required. |
-| `0x0010` | 16 | `LOCKOUT` | The account is currently locked out. |
-| `0x0020` | 32 | `PASSWD_NOTREQD` | No password is required. |
-| `0x0040` | 64 | `PASSWD_CANT_CHANGE` | The user cannot change the password. |
-| `0x0080` | 128 | `ENCRYPTED_TEXT_PWD_ALLOWED` | Reversible encryption allowed for password. |
-| `0x0100` | 256 | `TEMP_DUPLICATE_ACCOUNT` | Temporary duplicate account. |
-| `0x0200` | 512 | `NORMAL_ACCOUNT` | Default account type for typical users. |
-| `0x0800` | 2048 | `INTERDOMAIN_TRUST_ACCOUNT` | Account for a domain trust. |
-| `0x1000` | 4096 | `WORKSTATION_TRUST_ACCOUNT` | Computer join account. |
-| `0x2000` | 8192 | `SERVER_TRUST_ACCOUNT` | Domain controller computer account. |
-| `0x10000` | 65536 | `DONT_EXPIRE_PASSWORD` | The password will never expire. |
-| `0x20000` | 131072 | `MNS_LOGON_ACCOUNT` | MNS logon account. |
-| `0x40000` | 262144 | `SMARTCARD_REQUIRED` | Requires smartcard authentication. |
-| `0x80000` | 524288 | `TRUSTED_FOR_DELEGATION` | Account is trusted for Kerberos delegation. |
-| `0x100000` | 1048576 | `NOT_DELEGATED` | Account cannot be delegated. |
-| `0x200000` | 2097152 | `USE_DES_KEY_ONLY` | Restrict account to DES encryption. |
-| `0x400000` | 4194304 | `DONT_REQ_PREAUTH` | Pre-authentication not required. |
+| `0x0001` | 1 | `SCRIPT` | Logon script executed upon interactive authentication. |
+| `0x0002` | 2 | `ACCOUNTDISABLE` | The user account is disabled. Prevents interactive and Kerberos logon. |
+| `0x0008` | 8 | `HOMEDIR_REQUIRED` | Home folder is mandatory for successful session establishment. |
+| `0x0010` | 16 | `LOCKOUT` | Account is locked out due to invalid password attempts exceeding domain policy. |
+| `0x0020` | 32 | `PASSWD_NOTREQD` | **High Risk!** Account does not require a password. Flags potential compliance violation. |
+| `0x0040` | 64 | `PASSWD_CANT_CHANGE` | User is prohibited from changing their own password. |
+| `0x0080` | 128 | `ENCRYPTED_TEXT_PWD_ALLOWED` | **Critical Risk!** Stores reversible passwords in the directory. |
+| `0x0100` | 256 | `TEMP_DUPLICATE_ACCOUNT` | Account for users whose primary account resides in another domain. |
+| `0x0200` | 512 | `NORMAL_ACCOUNT` | Standard typical user account in Active Directory. |
+| `0x0800` | 2048 | `INTERDOMAIN_TRUST_ACCOUNT` | Domain trust partner account for inter-forest replication. |
+| `0x1000` | 4096 | `WORKSTATION_TRUST_ACCOUNT` | Computer join account for member workstations and servers. |
+| `0x2000` | 8192 | `SERVER_TRUST_ACCOUNT` | Domain Controller computer account. |
+| `0x10000` | 65536 | `DONT_EXPIRE_PASSWORD` | Password never ages or expires. Stale credential risk. |
+| `0x20000` | 131072 | `MNS_LOGON_ACCOUNT` | Majority Node Set logon account. |
+| `0x40000` | 262144 | `SMARTCARD_REQUIRED` | Requires smartcard / hardware PKI authentication for interactive logon. |
+| `0x80000` | 524288 | `TRUSTED_FOR_DELEGATION` | **Severe Threat!** Account is trusted for unconstrained Kerberos delegation. TGTs forwarded to this host can be harvested. |
+| `0x100000` | 1048576 | `NOT_DELEGATED` | Account is sensitive and cannot be delegated. Prevents impersonation attacks. |
+| `0x200000` | 2097152 | `USE_DES_KEY_ONLY` | Restricts account to deprecated, cryptographically weak DES encryption. |
+| `0x400000` | 4194304 | `DONT_REQ_PREAUTH` | **AS-REP Roasting Target!** Kerberos pre-authentication disabled. Attackers can request TGTs offline and crack hashes. |
+
+---
+
+## 🔄 Universal "Use With..." Context Menu Pivoting
+
+Every row in the Raw Attribute Editor supports the universal **"Use With..."** diagnostic pivoting submenu:
+
+* **🛡️ Open in ACL Browser**: Opens `AclBrowserDialog.xaml` to inspect the object's security descriptor and effective permissions.
+* **⚖️ Compare with Another Object**: Dispatches the object to the difference reconciliation engine.
+* **🎟️ Inspect Kerberos PAC Token**: Evaluates estimated token size ($1200 + 40d + 8s$).
+* **📍 Locate in Directory Tree**: Navigates to the OU tree and highlights the object.
+* **🪟 Copy to Detached Grid**: Clones the active attribute view into a floating modeless window.
+* **📋 Copy Formatted Value**: Copies decoded attribute data to the clipboard.
